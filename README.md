@@ -4,9 +4,9 @@
 
 ## 下载运行
 
-适用于 64 位 Windows 10（1607 或更高版本）和 Windows 11。下载后双击 `FrameDesk-1.13.0-win-x64.exe` 即可运行。[下载取景台 1.13.0（Windows 64 位）](https://github.com/qqqjjjwww/FrameDesk/releases/download/v1.13.0/FrameDesk-1.13.0-win-x64.exe)
+适用于 64 位 Windows 10（1607 或更高版本）和 Windows 11。下载后双击 `FrameDesk-1.13.1-win-x64.exe` 即可运行。[下载取景台 1.13.1（Windows 64 位）](https://github.com/qqqjjjwww/FrameDesk/releases/download/v1.13.1/FrameDesk-1.13.1-win-x64.exe)
 
-![取景台的两套皮肤，左侧是草莓奶油，右侧是薄荷海盐](https://github.com/qqqjjjwww/FrameDesk/releases/download/v1.13.0/FrameDesk-1.13.0-skins.png)
+![取景台的两套皮肤，左侧是草莓奶油，右侧是薄荷海盐](https://github.com/qqqjjjwww/FrameDesk/releases/download/v1.13.1/FrameDesk-1.13.1-skins.png)
 
 | 操作 | 用法 |
 | --- | --- |
@@ -14,6 +14,7 @@
 | 收起主窗口 | 点击 **×** 收起到任务栏右下角，**F1**、**F2** 继续可用。空闲时单击相机图标可重新打开。如果没看到图标，点时钟旁的 **∧**。 |
 | 退出取景台 | 把鼠标停在相机图标上，再点击「退出取景台」。录屏时，按钮会显示「结束录屏并退出」，点击后会先把视频复制到剪贴板。 |
 | 框选截图 | 按 **F1**，拖动鼠标框选。松开后，标注窗口会出现在截图所在的屏幕上。 |
+| 重新取景 | 框选、滚动截图或标注时，再按 **F1** 可放弃当前截图并重新截取桌面，按 **F2** 可改为录屏。新一轮开始时会清除剪贴板里上一张取景台截图，按 **Esc** 取消后也不会恢复旧图。 |
 | 滚动截图 | 默认框选模式下按 **F1**，再按 **S**。框选后，可从页面中间向上或向下滚动。中途换方向时，已截过的内容只保留一次。点「完成」即可标注长图。 |
 | 查看捕获范围 | 滚动截图和框选录屏期间，选区保持原亮度，周围屏幕略微变暗。可照常点击、滚动或打字。 |
 | 复制截图 | 在标注窗口点右上角的「完成并复制」，或按 **Enter**，然后在目标应用中按 **Ctrl+V** 粘贴。 |

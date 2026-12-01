@@ -1,14 +1,15 @@
 using System;
 using System.Diagnostics;
 using System.Drawing;
-using System.Drawing.Imaging;
 using System.Globalization;
 using System.IO;
 using System.Runtime.InteropServices;
 using System.Security;
+using System.Threading;
 using System.Threading.Tasks;
 using System.Windows.Forms;
 using Microsoft.Win32;
+using Timer = System.Windows.Forms.Timer;
 
 namespace ScreenStudio
 {
@@ -36,7 +37,10 @@ namespace ScreenStudio
         private bool useAttachment = ReadPreference("ChatAttachment"), recordAsAttachment, pendingAsAttachment;
         private bool useMicrophone = ReadPreference("RecordMicrophone"), recordWithMicrophone;
         private bool keysStarted, photoRegistered, videoRegistered, capturing, changingRecording, stoppingSoon, closing;
-        private bool showingCaptureHint, hiddenToTray, exitRequested;
+        private bool hiddenToTray, exitRequested, choosingRecordingRegion, finishingRecording;
+        private enum CaptureRequest { None, Photo, Video }
+        private CaptureRequest nextCapture;
+        private CancellationTokenSource activeCapture;
         private ShortcutFallback fallback;
         private bool PhotoAvailable { get { return photoRegistered || (fallback != null && fallback.Installed); } }
         private bool VideoAvailable { get { return videoRegistered || (fallback != null && fallback.Installed); } }
@@ -506,29 +510,59 @@ namespace ScreenStudio
             if (skinMenu.Visible) skinMenu.Close();
             tray.Dismiss();
             if (trayMenu.Visible) trayMenu.Close();
-            if (video && (recorder != null || changingRecording))
+            if (video && !finishingRecording && !choosingRecordingRegion && (recorder != null || changingRecording))
             {
+                nextCapture = CaptureRequest.None;
+                if (!changingRecording || capturing) CancelActiveCapture();
                 RequestRecordingStop();
                 return;
             }
-            if (capturing && video && !showingCaptureHint)
+            nextCapture = video ? CaptureRequest.Video : CaptureRequest.Photo;
+            if (activeCapture != null && (!changingRecording || choosingRecordingRegion || capturing))
+                CancelActiveCapture();
+            ProcessCaptureRequests();
+        }
+
+        private void CancelActiveCapture()
+        {
+            var previous = activeCapture;
+            if (previous == null) return;
+            previous.Cancel();
+            if (activeCapture != previous) return;
+            foreach (Form form in Application.OpenForms)
+                if (form.Modal) { form.DialogResult = DialogResult.Cancel; break; }
+            ScrollCaptureSession.CancelActive();
+        }
+
+        private async void ProcessCaptureRequests()
+        {
+            if (activeCapture != null || nextCapture == CaptureRequest.None) return;
+            // Unwind the old modal windows and release their snapshots before sampling the desktop again.
+            while (nextCapture != CaptureRequest.None && !changingRecording && !exitRequested && !closing)
             {
-                Form editor = Form.ActiveForm;
-                if (editor != null && editor != this)
+                CaptureRequest request = nextCapture;
+                nextCapture = CaptureRequest.None;
+                using (var current = new CancellationTokenSource())
                 {
-                    showingCaptureHint = true;
+                    activeCapture = current;
                     try
                     {
-                        MessageBox.Show(editor, "请先完成或取消当前截图，再按 F2 开始录屏。", "截图进行中",
-                                        MessageBoxButtons.OK, MessageBoxIcon.Information);
+                        ClearPending();
+                        clipState = "";
+                        DismissCopyNotice();
+                        SelectMode(request == CaptureRequest.Video);
+                        await ScreenshotClipboard.ClearPreviousAsync(Handle, current.Token);
+                        current.Token.ThrowIfCancellationRequested();
+                        if (closing || exitRequested) break;
+                        if (request == CaptureRequest.Photo) await CapturePhoto(current.Token);
+                        else await BeginRecording(current.Token);
                     }
-                    finally { showingCaptureHint = false; }
+                    catch (OperationCanceledException) { }
+                    catch (Exception ex) { ShowError("无法开始新捕获", ex); }
+                    finally { activeCapture = null; }
                 }
             }
-            if (changingRecording || capturing) return;
-            DismissCopyNotice();
-            SelectMode(video);
-            if (video) BeginRecording(); else CapturePhoto();
+            FinishTrayExitWhenReady();
         }
 
         private void DismissCopyNotice()
@@ -545,7 +579,7 @@ namespace ScreenStudio
             else if (recorder != null) EndRecording();
         }
 
-        private async void CapturePhoto()
+        private async Task CapturePhoto(CancellationToken token)
         {
             capturing = true;
             bool duringRecording = recorder != null;
@@ -556,7 +590,8 @@ namespace ScreenStudio
             {
                 captureGuide.SetTakingPhoto(true);
                 Hide();
-                await Task.Delay(160);
+                await Task.Delay(160, token);
+                token.ThrowIfCancellationRequested();
                 if (closing || exitRequested) return;
                 DwmFlush();
                 Bitmap image;
@@ -569,6 +604,7 @@ namespace ScreenStudio
                     captureBounds = selected.Value;
                     if (scrolling)
                     {
+                        token.ThrowIfCancellationRequested();
                         try
                         {
                             captureGuide.SetScrolling(captureBounds);
@@ -580,28 +616,29 @@ namespace ScreenStudio
                 else image = ScreenCapture.Grab(captureBounds, includePointer);
                 using (Bitmap original = image)
                 {
-                    if (closing || exitRequested || original == null) return;
+                    if (closing || exitRequested || token.IsCancellationRequested || original == null) return;
                     Bitmap edited = AnnotationEditor.Edit(original, null, scrolling, captureBounds);
                     if (edited == null) return;
+                    if (token.IsCancellationRequested || closing || exitRequested) { edited.Dispose(); return; }
                     ClearPending();
                     pendingImage = edited;
                     pendingDetail = "截图已复制  ·  " + edited.Width + " × " + edited.Height + " 像素";
                     PublishPending();
                 }
             }
-            catch (Exception ex) { ShowError("截图未完成", ex); }
+            catch (OperationCanceledException) { }
+            catch (Exception ex) { if (!token.IsCancellationRequested) ShowError("截图未完成", ex); }
             finally
             {
                 capturing = false;
                 captureGuide.SetTakingPhoto(false);
-                if (!closing && recorder == null && !changingRecording)
+                if (!closing && nextCapture == CaptureRequest.None && recorder == null && !changingRecording)
                     RestoreWindow(duringRecording ? stateBeforeRecording : stateBeforePhoto,
                                   duringRecording ? returnAfterRecording : previousWindow);
-                FinishTrayExitWhenReady();
             }
         }
 
-        private async void BeginRecording()
+        private async Task BeginRecording(CancellationToken token)
         {
             changingRecording = true;
             recordAsAttachment = useAttachment;
@@ -617,11 +654,14 @@ namespace ScreenStudio
                 Rectangle region = full;
                 if (videoRegion)
                 {
-                    await Task.Delay(160);
+                    choosingRecordingRegion = true;
+                    await Task.Delay(160, token);
+                    token.ThrowIfCancellationRequested();
                     if (closing || exitRequested) return;
                     DwmFlush();
                     Rectangle? picked = RegionPicker.Pick();
-                    if (!picked.HasValue) return;
+                    choosingRecordingRegion = false;
+                    if (!picked.HasValue || token.IsCancellationRequested) return;
                     region = picked.Value;
                 }
                 captureGuide.SetRecording(region, videoRegion);
@@ -661,6 +701,7 @@ namespace ScreenStudio
                     tray.ShowRecordingNotice();
                 clock.Start();
             }
+            catch (OperationCanceledException) { }
             catch (Exception ex)
             {
                 captureGuide.SetRecording(null);
@@ -670,22 +711,22 @@ namespace ScreenStudio
             }
             finally
             {
+                choosingRecordingRegion = false;
                 changingRecording = false;
                 if (!closing && recorder == null)
                 {
                     tray.SetStatus(IdleTrayStatus);
                     recordingPanel.Hide();
-                    RestoreWindow(stateBeforeRecording, returnAfterRecording);
+                    if (nextCapture == CaptureRequest.None) RestoreWindow(stateBeforeRecording, returnAfterRecording);
                 }
                 if (!closing && recorder != null && stoppingSoon) EndRecording();
-                FinishTrayExitWhenReady();
             }
         }
 
         private async void EndRecording()
         {
             if (changingRecording || recorder == null) return;
-            changingRecording = true;
+            finishingRecording = changingRecording = true;
             VideoRecorder current = recorder;
             clock.Stop();
             elapsed.Stop();
@@ -711,10 +752,12 @@ namespace ScreenStudio
             {
                 current.Dispose();
                 recorder = null;
-                changingRecording = false;
+                finishingRecording = changingRecording = false;
                 tray.SetStatus(IdleTrayStatus);
                 if (!dismissCopyNotice.Enabled) recordingPanel.Hide();
-                if (!closing && !capturing) RestoreWindow(stateBeforeRecording, returnAfterRecording);
+                if (!closing && !capturing && nextCapture == CaptureRequest.None)
+                    RestoreWindow(stateBeforeRecording, returnAfterRecording);
+                ProcessCaptureRequests();
                 FinishTrayExitWhenReady();
             }
         }
@@ -767,17 +810,7 @@ namespace ScreenStudio
             {
                 if (pendingImage != null)
                 {
-                    using (MemoryStream png = new MemoryStream())
-                    using (MemoryStream localOnly = new MemoryStream(new byte[] { 1 }))
-                    {
-                        pendingImage.Save(png, ImageFormat.Png);
-                        png.Position = 0;
-                        DataObject data = new DataObject();
-                        data.SetImage(pendingImage);
-                        data.SetData("PNG", false, png);
-                        data.SetData("ExcludeClipboardContentFromMonitorProcessing", false, localOnly);
-                        Clipboard.SetDataObject(data, true, 10, 50);
-                    }
+                    ScreenshotClipboard.Copy(pendingImage);
                 }
                 else if (pendingVideo != null)
                 {
@@ -815,6 +848,7 @@ namespace ScreenStudio
             if (pendingAttachmentPath != null) VideoAttachmentStore.RemoveUnpublished(pendingAttachmentPath);
             pendingAttachmentPath = null;
             pendingImage = null; pendingVideo = null;
+            pendingName = pendingDetail = null;
             retry.Visible = false;
         }
 
@@ -857,20 +891,15 @@ namespace ScreenStudio
         {
             if (closing || exitRequested) return;
             exitRequested = true;
-            if (capturing || changingRecording)
-            {
-                // The picker and annotation editor are modal. The scroll controller is modeless.
-                foreach (Form form in Application.OpenForms)
-                    if (form.Modal) { form.DialogResult = DialogResult.Cancel; break; }
-                if (capturing) ScrollCaptureSession.CancelActive();
-            }
+            nextCapture = CaptureRequest.None;
+            if (!changingRecording || choosingRecordingRegion || capturing) CancelActiveCapture();
             if (recorder != null || changingRecording) RequestRecordingStop();
             FinishTrayExitWhenReady();
         }
 
         private void FinishTrayExitWhenReady()
         {
-            if (!exitRequested || closing || capturing || changingRecording || recorder != null) return;
+            if (!exitRequested || closing || activeCapture != null || capturing || changingRecording || recorder != null) return;
             // Let the tray's click/notification handler return before disposing its window.
             BeginInvoke((Action)delegate { if (exitRequested && !closing) Close(); });
         }
